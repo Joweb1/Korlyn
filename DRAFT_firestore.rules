@@ -1,0 +1,68 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 3. Path Variable Hardening
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // 2. Validation Blueprints
+    function isValidWorker(data) {
+      return data.keys().hasAll(['name', 'skill', 'location', 'rating', 'phone']) &&
+             data.keys().size() <= 10 && // Allow for createdAt/updatedAt
+             data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+             data.skill is string && data.skill.size() > 0 && data.skill.size() <= 100 &&
+             data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 20 &&
+             data.rating is number && data.rating >= 0 && data.rating <= 5 &&
+             data.location.lat is number && data.location.lat >= -90 && data.location.lat <= 90 &&
+             data.location.lng is number && data.location.lng >= -180 && data.location.lng <= 180;
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['name', 'role']) &&
+             data.keys().size() <= 5 &&
+             data.name is string && data.name.size() > 0 &&
+             data.role in ['user', 'worker'];
+    }
+
+    // 1. & 6. Workers Collection (Discovery)
+    match /workers/{workerId} {
+      allow get, list: if true; // Public discovery for MVP
+      allow create: if isSignedIn() && isValidId(workerId) && isValidWorker(incoming()) &&
+                      (incoming().get('ownerId', null) == request.auth.uid || incoming().get('ownerId', null) == null);
+      allow update: if isSignedIn() && isValidId(workerId) && isValidWorker(incoming()) &&
+                      (existing().get('ownerId', null) == request.auth.uid) &&
+                      incoming().diff(existing()).affectedKeys().hasOnly(['name', 'skill', 'location', 'phone', 'available', 'updatedAt']);
+      allow delete: if isSignedIn() && existing().get('ownerId', null) == request.auth.uid;
+    }
+
+    // Profiles Collection
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUser(incoming());
+      allow update: if isOwner(userId) && isValidUser(incoming()) && 
+                      incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role']);
+    }
+  }
+}

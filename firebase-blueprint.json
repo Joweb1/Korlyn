@@ -1,0 +1,82 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "User profile information",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "role": { "type": "string", "enum": ["user", "worker"] },
+        "phone": { "type": "string" },
+        "skills": { "type": "array", "items": { "type": "string" } },
+        "rating": { "type": "number" },
+        "totalRatings": { "type": "integer" }
+      },
+      "required": ["name", "role"]
+    },
+    "Chat": {
+      "title": "Chat Session",
+      "description": "A conversation between a user and Korlyn AI or a Worker",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "workerId": { "type": "string" },
+        "title": { "type": "string" },
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/entities/Message"
+          }
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "messages"]
+    },
+    "Message": {
+      "title": "Chat Message",
+      "description": "A single message in a chat session",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "text": { "type": "string" },
+        "sender": { "type": "string", "enum": ["user", "assistant", "system"] },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "workers": { "type": "array" }
+      },
+      "required": ["id", "text", "sender", "timestamp"]
+    },
+    "Rating": {
+      "title": "Worker Rating",
+      "description": "A rating submitted by a user for a worker",
+      "type": "object",
+      "properties": {
+        "workerId": { "type": "string" },
+        "userId": { "type": "string" },
+        "score": { "type": "number" },
+        "comment": { "type": "string" },
+        "userName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workerId", "userId", "score"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "User profiles and settings"
+    },
+    "/chats/{chatId}": {
+      "schema": "Chat",
+      "description": "Conversations list"
+    },
+    "/ratings/{ratingId}": {
+      "schema": "Rating",
+      "description": "User ratings for service providers"
+    },
+    "/workers/{workerId}": {
+      "schema": "User",
+      "description": "Service provider public profiles"
+    }
+  }
+}

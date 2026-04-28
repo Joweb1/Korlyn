@@ -1,0 +1,51 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Urbanist:wght@500;600;700;800;900&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --color-natural-50: #FAF9F6;
+  --color-natural-100: #F3F2EE;
+  --color-natural-200: #EAE5DE;
+  --color-natural-300: #E0DCD0;
+  --color-natural-800: #3D3D33;
+  --color-natural-900: #2D2D26;
+  --color-primary: #3A4D39;
+  --color-accent: #D4A373;
+  --color-muted: #8C867E;
+
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Urbanist", sans-serif;
+}
+
+@layer base {
+  body {
+    @apply bg-natural-50 text-natural-800 font-sans antialiased;
+  }
+}
+
+.chat-container {
+  height: calc(100vh - 5rem);
+}
+
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
+.scrollbar-hide {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Markdown basic styles for chat */
+.prose p {
+  margin: 0;
+}
+.prose p + p {
+  margin-top: 0.5rem;
+}
+.prose strong {
+  font-weight: 900;
+}
+.prose ul {
+  list-style-type: disc;
+  padding-left: 1.25rem;
+  margin-top: 0.5rem;
+}

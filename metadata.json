@@ -1,0 +1,6 @@
+{
+  "name": "Korlyn",
+  "description": "A chat-first, AI-powered platform connecting users with nearby skilled workers instantly.",
+  "requestFramePermissions": ["geolocation", "microphone"],
+  "majorCapabilities": []
+}

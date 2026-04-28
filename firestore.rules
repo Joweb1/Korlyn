@@ -1,0 +1,128 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Default Deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && (
+        request.auth.token.get('email_verified', false) == true || 
+        request.auth.token.get('email', '').matches('.*@korlyn\\.internal$')
+      );
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isFieldUnchanged(key) {
+      return (key in incoming()) == (key in existing()) && 
+             (!(key in incoming()) || (incoming()[key] == existing()[key]));
+    }
+
+    function isValidWorker(data) {
+      return data.keys().hasAll(['name', 'skill', 'rating', 'phone']) &&
+             data.keys().size() >= 4 &&
+             data.name is string && data.name.size() <= 100 &&
+             data.skill is string && data.skill.size() <= 100 &&
+             data.phone is string && data.phone.size() <= 20 &&
+             (data.rating is int || data.rating is float);
+    }
+
+    function isValidRating(data) {
+      return data.keys().hasAll(['workerId', 'userId', 'score']) &&
+             data.keys().size() >= 3 &&
+             data.workerId is string && isValidId(data.workerId) &&
+             data.userId is string && isValidId(data.userId) &&
+             (data.score is int || data.score is float) &&
+             data.score >= 1 && data.score <= 5 &&
+             (!('comment' in data) || (data.comment is string && data.comment.size() <= 1000)) &&
+             (!('userName' in data) || (data.userName is string && data.userName.size() <= 100)) &&
+             (!('aiNotes' in data) || (data.aiNotes is string && data.aiNotes.size() <= 2000));
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['name', 'role']) &&
+             data.keys().size() >= 2 &&
+             data.name is string && data.name.size() <= 100 &&
+             data.role in ['user', 'worker'];
+    }
+
+    function isValidChat(data) {
+      return (data.get('userId', null) == request.auth.uid || data.get('workerId', null) == request.auth.uid) &&
+             isValidId(data.get('userId', '')) &&
+             data.get('title', '') is string && data.get('title', '').size() <= 200 &&
+             data.get('messages', []) is list && data.get('messages', []).size() <= 500 &&
+             (!('workerId' in data) || data.workerId == null || isValidId(data.get('workerId', '')));
+    }
+
+    // 1. & 6. Workers Collection (Discovery)
+    match /workers/{workerId} {
+      allow get, list: if true; 
+      allow create: if isSignedIn() && isValidId(workerId) && isValidWorker(incoming());
+      allow update: if isSignedIn() && isValidId(workerId) && (
+        // Action: Submit Rating (Update stats)
+        (incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'totalRatings', 'updatedAt']) &&
+         (incoming().rating is int || incoming().rating is float) &&
+         incoming().totalRatings is int) ||
+        // Action: Owner Update Details
+        ((existing().get('ownerId', null) == request.auth.uid || workerId == request.auth.uid) && 
+         incoming().diff(existing()).affectedKeys().hasAny(['name', 'phone', 'skill', 'description', 'keywords', 'image', 'location', 'available', 'updatedAt']))
+      );
+      allow delete: if false; 
+    }
+
+    // Ratings Collection
+    match /ratings/{ratingId} {
+      allow get, list: if true;
+      allow create: if isSignedIn() && request.auth.uid == incoming().userId && 
+                      isValidId(incoming().workerId) && isValidRating(incoming()) &&
+                      incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isSignedIn() && request.auth.uid == existing().userId;
+    }
+
+    // Profiles Collection
+    match /users/{userId} {
+      allow get: if isSignedIn();
+      allow create: if isOwner(userId) && isValidUser(incoming());
+      allow update: if isOwner(userId) && isValidUser(incoming());
+    }
+
+    // 8. Secure List Queries (The "Query Enforcer")
+    match /chats/{chatId} {
+      allow get, delete: if isSignedIn() && (resource.data.userId == request.auth.uid || (resource.data.get('workerId', null) == request.auth.uid)) && isValidId(chatId);
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || (resource.data.get('workerId', null) == request.auth.uid));
+      allow create: if isSignedIn() && isValidChat(incoming()) && 
+                      incoming().createdAt == request.time &&
+                      incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && 
+                      isValidChat(getAfter(request.path).data) &&
+                      (existing().userId == request.auth.uid || (existing().get('workerId', null) == request.auth.uid)) &&
+                      isValidId(chatId) &&
+                      isFieldUnchanged('userId') &&
+                      isFieldUnchanged('workerId') &&
+                      isFieldUnchanged('createdAt') &&
+                      incoming().updatedAt == request.time &&
+                      incoming().diff(existing()).affectedKeys().hasAny(['messages', 'title', 'updatedAt']);
+    }
+  }
+}
