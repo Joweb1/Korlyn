@@ -189,14 +189,13 @@ export async function searchWorkers(searchCriteria: string | string[], userLocat
 }
 
 export async function getReverseGeocoding(lat: number, lng: number): Promise<string> {
-  const apiKey = (import.meta as any).env.VITE_GOOGLE_MAPS_API_KEY;
-  if (!apiKey) return "Unknown Area";
-  
   try {
-    const response = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&key=${apiKey}`);
+    const response = await fetch(`/api/geo/address?lat=${lat}&lng=${lng}`);
+    if (!response.ok) throw new Error('Geocoding request failed');
+    
     const data = await response.json();
     
-    if (data.status === 'OK' && data.results.length > 0) {
+    if (data.status === 'OK' && data.results && data.results.length > 0) {
       // Find the best result that has administrative areas
       const bestResult = data.results.find((r: any) => 
         r.address_components.some((c: any) => c.types.includes('administrative_area_level_1'))

@@ -32,8 +32,7 @@ import {
 import { User as FirebaseUser } from 'firebase/auth';
 import { auth, db } from './lib/firebase';
 import { getDoc, doc } from 'firebase/firestore';
-import { analyzeIntentAndService, generateChatTitle } from './services/geminiService';
-import { ConversationalService } from './services/conversationalService';
+import { analyzeIntent, generateAIResponse, generateQuickFix, generateChatTitle } from './services/geminiService';
 import { formatRelativeTime } from './lib/utils';
 import { 
   createChat, 
@@ -96,7 +95,7 @@ export default function App() {
   const [messages, setMessages] = useState<Message[]>([
     {
       id: '1',
-      text: "Hi! I'm Korlyn, your local service assistant. Who can I help you find today?",
+      text: "Hi 👋 I'm Korlyn. What do you need help with today?",
       sender: 'system',
       timestamp: new Date(),
     },
@@ -200,7 +199,7 @@ export default function App() {
         setMessages([
           {
             id: '1',
-            text: "Hi! I'm Korlyn, your local service assistant. Sign in to find help or list your own skills!",
+            text: "Hi 👋 I'm Korlyn. Sign in to find help or list your own skills!",
             sender: 'system',
             timestamp: new Date(),
           },
@@ -301,7 +300,7 @@ export default function App() {
             setMessages(adaptedMessages.length > 0 ? adaptedMessages : [
               {
                 id: '1',
-                text: "Hi! I'm Korlyn, your local service assistant. How can I help you today?",
+                text: "Hi 👋 I'm Korlyn. What do you need help with today?",
                 sender: 'system',
                 timestamp: new Date(),
               }
@@ -454,6 +453,8 @@ export default function App() {
   };
 
   const [pendingFarWorkers, setPendingFarWorkers] = useState<Worker[]>([]);
+  const [quickFixContext, setQuickFixContext] = useState<{ lastUserRequest: string, skill: string } | null>(null);
+  const [isGlobalSearchSuggested, setIsGlobalSearchSuggested] = useState(false);
 
   const handleSend = async (overrideText?: any) => {
     // Safety check: Ensure we are dealing with a string
@@ -483,88 +484,139 @@ export default function App() {
     }
 
     try {
-      // AI Analysis - Now informed by actual skills and chat history
-      const availableSkills = await getUniqueSkills();
-      const analysis = await analyzeIntentAndService(currentInput, availableSkills, messages);
-      const { intent, matchedSkill, isAmbiguous, options, searchKeywords, explanation } = analysis;
+      // --- STAGE 1: AI JSON ANALYSIS ---
+      // Apply escalation logic if coming from a quick fix
+      const escalationTriggers = ["not working", "still", "didn't work", "need someone", "come fix", "send someone", "don't know how"];
+      const isEscalation = quickFixContext && escalationTriggers.some(t => currentInput.toLowerCase().includes(t));
+      
+      const analysis = await analyzeIntent(currentInput, messages);
+      if (isEscalation) {
+        analysis.intent = 'service_request';
+        analysis.urgency = true;
+      }
+      
+      const { intent, skills, urgency, needs_clarification, multiple_requests, confidence } = analysis;
 
       let responseText = "";
       let foundWorkers: Worker[] = [];
       let suggestion: string | undefined;
+      let systemAction: 'general_reply' | 'clarify' | 'quick_fix' | 'show_workers_urgent' | 'show_workers_normal' | 'no_results' | 'onboarding' | 'multi_intent' = 'general_reply';
 
       const lowerInput = currentInput.toLowerCase();
       const isAffirmative = lowerInput.includes('yes') || lowerInput.includes('ok') || lowerInput.includes('sure') || lowerInput.includes('show');
       const isNegative = lowerInput.includes('no') || lowerInput.includes('nah') || lowerInput.includes('don\'t') || lowerInput.includes('not now');
+      const isGlobalRequest = lowerInput.includes('global') || lowerInput.includes('worldwide');
+      const isWiderRequest = lowerInput.includes('wider') || lowerInput.includes('radius');
 
-      // 1. Handle follow-up for distal workers (Priority check)
-      if (pendingFarWorkers.length > 0 && isAffirmative) {
-        foundWorkers = [...pendingFarWorkers];
+      // --- STAGE 2: STRATEGY SELECTION ENGINE ---
+      let strategy: any = 'GENERAL_GUIDANCE';
+      
+      // PRIORITY -1: Global/Wider Search Handler
+      if (isGlobalSearchSuggested && (isGlobalRequest || isWiderRequest || isAffirmative)) {
         setPendingFarWorkers([]);
-        responseText = `Great! Here are the professionals available, although they're a bit further out:`;
-      } 
-      else if (pendingFarWorkers.length > 0 && isNegative) {
-        setPendingFarWorkers([]);
-        responseText = "Understood. I'll stick to searching in your immediate area for now. Let me know if there's anything else I can help with!";
-      }
-      else if (pendingFarWorkers.length > 0 && intent === 'CLARIFICATION') {
-        responseText = "I'm sorry, I didn't quite catch that. Would you like me to show you those professionals who are a bit further away?";
-      }
-      // 2. Handle Service Requests using AI Keywords
-      else if (intent === 'SERVICE_REQUEST') {
-        setPendingFarWorkers([]);
-        
-        // Search using AI search keywords (broad search)
-        const searchCriteria = searchKeywords.length > 0 ? searchKeywords : (matchedSkill || currentInput);
-        
-        // Pass either browser location or profile location as fallback
+        setIsGlobalSearchSuggested(false);
+        const searchCriteria = skills.length > 0 ? skills[0] : (quickFixContext?.skill || currentInput);
         const effectiveLocation = userLocation || profile?.location;
-        const allWorkers = await searchWorkers(searchCriteria, effectiveLocation || undefined);
-        
-        const PROXIMITY_THRESHOLD = 5; // User requested 5km
-        const nearWorkers = allWorkers.filter(w => (w.distanceValue || 0) <= PROXIMITY_THRESHOLD);
-        const farWorkers = allWorkers.filter(w => (w.distanceValue || 0) > PROXIMITY_THRESHOLD);
 
-        const displayService = matchedSkill || analysis.serviceType || "professional";
-
-        if (nearWorkers.length > 0) {
-          foundWorkers = nearWorkers;
-          const res = ConversationalService.getResponse('SERVICE_REQUEST', {
-            intent: 'SERVICE_REQUEST',
-            serviceType: displayService,
-            isComplete: true
-          }, foundWorkers, profile?.name);
-          responseText = res.text;
-          suggestion = res.suggestion;
-        } else if (farWorkers.length > 0) {
-          setPendingFarWorkers(farWorkers);
-          responseText = `I couldn't find any **${displayService}s** within ${PROXIMITY_THRESHOLD}km of your location. However, I found ${farWorkers.length} pros a bit further away. Should I show them to you?`;
-        } else {
-          responseText = `I've looked for **${displayService}s** in our system, but it seems there are none available right now.`;
-          if (options && options.length > 0) {
-             responseText += ` However, I found some related categories in our database that might help: **${options.join(", ")}**. Would you like to search for one of those?`;
+        if (isGlobalRequest) {
+          // GLOBAL SEARCH: No location restriction
+          const allWorkers = await searchWorkers(searchCriteria);
+          
+          if (allWorkers.length > 0) {
+            foundWorkers = allWorkers;
+            strategy = 'NORMAL_MATCHING';
+            responseText = `Got it 👍 I've searched worldwide and found ${allWorkers.length} professionals for you.`;
           } else {
-             responseText += ` Is there another service you need?`;
+            strategy = 'RECOVERY';
+            responseText = "If you know someone skilled in your area, you can invite them to join Korlyn so more people can find them. 👍";
+          }
+        } else if (isWiderRequest || isAffirmative) {
+          // WIDER SEARCH: Show distal workers (already searched) or increase radius
+          const allWorkers = await searchWorkers(searchCriteria, effectiveLocation || undefined);
+          const WIDER_THRESHOLD = 50;
+          const widerWorkers = allWorkers.filter(w => (w.distanceValue || 0) <= WIDER_THRESHOLD);
+          
+          if (widerWorkers.length > 0) {
+            foundWorkers = widerWorkers;
+            strategy = 'NORMAL_MATCHING';
+            responseText = `Alright 👍 I've expanded the search radius and found ${widerWorkers.length} professionals nearby.`;
+          } else {
+            strategy = 'RECOVERY';
+            responseText = "I still couldn't find anyone within 50km. Should I try a **global search** across the entire platform?";
+            setIsGlobalSearchSuggested(true);
           }
         }
-      } 
-      // 3. Handle General Queries
-      else if (intent === 'GENERAL_QUERY') {
-        setPendingFarWorkers([]);
-        responseText = explanation || "I'm here to help you find local professionals. For other types of information, I might not be the best resource, but please let me know if you need any service pros!";
       }
-      // 4. Handle Ambiguity
-      else if (isAmbiguous && options && options.length > 0) {
-        setPendingFarWorkers([]);
-        responseText = `I want to make sure I connect you with the right pro. Are you looking for a **${options.join(" or ")}**?`;
+      // PRIORITY 0: Distal worker follow-up (Manual override)
+      else if (pendingFarWorkers.length > 0 && (isAffirmative || isNegative)) {
+        if (isAffirmative) {
+          foundWorkers = [...pendingFarWorkers];
+          setPendingFarWorkers([]);
+          strategy = 'NORMAL_MATCHING';
+        } else {
+          setPendingFarWorkers([]);
+          strategy = 'GENERAL_GUIDANCE'; 
+        }
       }
-      // 5. Fallback for Greetings and Others
-      else {
+      // PRIORITY 1: No skills detected (Greeting/Casual/Frustration)
+      else if (skills.length === 0 && intent !== 'onboarding_worker') {
+        strategy = 'GENERAL_GUIDANCE';
+        if (needs_clarification || intent === 'unclear') strategy = 'CLARIFICATION';
+      }
+      // PRIORITY 2: Multi-intent
+      else if (multiple_requests || intent === 'multi_intent') {
+        strategy = 'MULTI_INTENT';
+      }
+      // PRIORITY 3: Needs Clarification / Low Confidence
+      else if (needs_clarification || confidence < 0.5) {
+        strategy = 'CLARIFICATION';
+      }
+      // PRIORITY 4 & 5: Service Request (Search DB Strategy)
+      else if (intent === 'service_request' || (intent === 'problem_description' && urgency)) {
         setPendingFarWorkers([]);
-        const res = ConversationalService.getResponse(intent as any, {
-          intent: intent as any,
-          isComplete: true
-        }, [], profile?.name);
-        responseText = res.text;
+        const effectiveLocation = userLocation || profile?.location;
+        
+        if (!effectiveLocation) {
+          strategy = 'CLARIFICATION';
+          responseText = "I need your location to find nearby workers. Could you type your area (e.g. Wuse, Garki)? 👍";
+        } else {
+          const searchCriteria = skills.length > 0 ? skills[0] : currentInput;
+          const allWorkers = await searchWorkers(searchCriteria, effectiveLocation || undefined);
+          
+          const PROXIMITY_THRESHOLD = 5; 
+          const nearWorkers = allWorkers.filter(w => (w.distanceValue || 0) <= PROXIMITY_THRESHOLD);
+          const farWorkers = allWorkers.filter(w => (w.distanceValue || 0) > PROXIMITY_THRESHOLD);
+
+          if (nearWorkers.length > 0) {
+            foundWorkers = nearWorkers;
+            strategy = urgency ? 'URGENT_MATCHING' : 'NORMAL_MATCHING';
+          } else if (farWorkers.length > 0) {
+            setPendingFarWorkers(farWorkers);
+            strategy = 'RECOVERY'; 
+            responseText = `I couldn't find any pros within 5km, but I found ${farWorkers.length} a bit further away. Should I try a **wider search** or a **global search**?`;
+            setIsGlobalSearchSuggested(true);
+          } else {
+            strategy = 'RECOVERY';
+            responseText = "I couldn't find anyone nearby. Should I try a **wider search** (50km) or a **global search**?";
+            setIsGlobalSearchSuggested(true);
+          }
+        }
+      }
+      // PRIORITY 6: Problem Description (Quick Fix Strategy)
+      else if (intent === 'problem_description') {
+        strategy = 'QUICK_FIX_ASSIST';
+        const fix = await generateQuickFix(analysis);
+        suggestion = `🛠️ **Quick Tip:** ${fix}`;
+        setQuickFixContext({ lastUserRequest: currentInput, skill: skills[0] || 'pro' });
+      }
+      // SPECIAL: Onboarding
+      else if (intent === 'onboarding_worker') {
+        strategy = 'ONBOARDING';
+      }
+
+      // --- STAGE 3: EXECUTE STRATEGY (AI RESPONSE GENERATION) ---
+      if (!responseText) {
+        responseText = await generateAIResponse(strategy, analysis, messages);
       }
 
       const systemResponse: Message = {
@@ -576,6 +628,14 @@ export default function App() {
         suggestion: suggestion
       };
       setMessages(prev => [...prev, systemResponse]);
+
+      // Reset global search suggestion if we found workers or changed topic significantly
+      if (foundWorkers.length > 0 || intent === 'onboarding_worker') {
+        setIsGlobalSearchSuggested(false);
+      }
+
+      // Reset quick fix context if intent moved to service_request
+      if (intent === 'service_request') setQuickFixContext(null);
 
     } catch (error) {
       console.error("Conversation error:", error);
